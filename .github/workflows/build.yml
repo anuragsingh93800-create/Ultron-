@@ -1,5 +1,7 @@
 name: Build Ultron
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -49,3 +51,9 @@ jobs:
         with:
           name: Ultron
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Ultron.apk
+          gh release create "v${{ github.run_number }}" Ultron.apk --title "Ultron ${{ github.run_number }}" --notes "Ultron app" --latest
