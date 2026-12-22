@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Build;
@@ -44,6 +45,7 @@ public class UltronService extends Service {
     private boolean speaking = false;
     private boolean awaitingCommand = false;
     private long commandUntil = 0;
+    private boolean muted = false;
     private volatile int clapSession = 0;
     private Thread clapThread;
 
@@ -118,8 +120,25 @@ public class UltronService extends Service {
     public void onDestroy() {
         active = false;
         stopListening();
+        handler.removeCallbacks(unmuteTask);
+        mute(false);
         if (tts != null) tts.shutdown();
         super.onDestroy();
+    }
+
+    private final Runnable unmuteTask = () -> mute(false);
+
+    private void mute(boolean on) {
+        AudioManager audio = getSystemService(AudioManager.class);
+        if (on) {
+            handler.removeCallbacks(unmuteTask);
+            if (muted || audio.isMusicActive()) return;
+        } else if (!muted) {
+            return;
+        }
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                on ? AudioManager.ADJUST_MUTE : AudioManager.ADJUST_UNMUTE, 0);
+        muted = on;
     }
 
     private void show(String words) {
@@ -152,6 +171,8 @@ public class UltronService extends Service {
             recognizer.destroy();
             recognizer = null;
         }
+        // टुन पूरी होने के बाद ही आवाज़ वापस
+        handler.postDelayed(unmuteTask, 700);
     }
 
     private void answer() {
@@ -164,6 +185,8 @@ public class UltronService extends Service {
     private void say(String words) {
         speaking = true;
         stopListening();
+        handler.removeCallbacks(unmuteTask);
+        mute(false);
         show(words);
         if (tts.speak(words, TextToSpeech.QUEUE_FLUSH, null, "ji") != TextToSpeech.SUCCESS) {
             speaking = false;
@@ -214,6 +237,7 @@ public class UltronService extends Service {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN");
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+        mute(true);
         recognizer.startListening(intent);
     }
 
