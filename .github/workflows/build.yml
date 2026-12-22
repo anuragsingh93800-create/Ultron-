@@ -17,7 +17,7 @@ jobs:
       - name: Make project
         run: |
           mkdir -p app/src/main/java/com/example/ultron
-          cp MainActivity.java app/src/main/java/com/example/ultron/
+          cp MainActivity.java UltronService.java app/src/main/java/com/example/ultron/
           cp AndroidManifest.xml app/src/main/
           cat > settings.gradle <<'END'
           pluginManagement {
