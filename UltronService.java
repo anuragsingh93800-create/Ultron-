@@ -18,6 +18,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
@@ -37,6 +38,7 @@ public class UltronService extends Service {
     private boolean active = false;
     private boolean speaking = false;
     private boolean awaitingCommand = false;
+    private long commandUntil = 0;
     private volatile int clapSession = 0;
     private Thread clapThread;
 
@@ -60,7 +62,8 @@ public class UltronService extends Service {
             private void finished() {
                 handler.post(() -> {
                     speaking = false;
-                    schedule(500);
+                    if (awaitingCommand) commandUntil = SystemClock.elapsedRealtime() + 20000;
+                    schedule(awaitingCommand ? 100 : 500);
                 });
             }
         });
@@ -142,6 +145,7 @@ public class UltronService extends Service {
     private void answer() {
         if (!active) return;
         awaitingCommand = true;
+        commandUntil = SystemClock.elapsedRealtime() + 20000;
         say("जी सर");
     }
 
@@ -162,7 +166,9 @@ public class UltronService extends Service {
         }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         recognizer.setRecognitionListener(new RecognitionListener() {
-            @Override public void onReadyForSpeech(Bundle params) { }
+            @Override public void onReadyForSpeech(Bundle params) {
+                if (awaitingCommand) show("अब काम बोलिए");
+            }
             @Override public void onBeginningOfSpeech() { }
             @Override public void onRmsChanged(float value) { }
             @Override public void onBufferReceived(byte[] buffer) { }
@@ -170,12 +176,13 @@ public class UltronService extends Service {
             @Override public void onPartialResults(Bundle partial) { }
             @Override public void onEvent(int type, Bundle params) { }
             @Override public void onError(int error) {
-                awaitingCommand = false;
-                schedule(1000);
+                if (SystemClock.elapsedRealtime() > commandUntil) awaitingCommand = false;
+                schedule(awaitingCommand ? 300 : 1000);
             }
             @Override public void onResults(Bundle results) {
                 ArrayList<String> words = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (words != null) {
+                    if (awaitingCommand && !words.isEmpty()) show("सुना: " + words.get(0));
                     for (String word : words) {
                         String text = word.toLowerCase(Locale.ROOT);
                         boolean called = text.contains("अल्ट्र") || text.contains("ultron") || text.contains("ultra");
@@ -186,8 +193,8 @@ public class UltronService extends Service {
                         }
                     }
                 }
-                awaitingCommand = false;
-                schedule(500);
+                if (SystemClock.elapsedRealtime() > commandUntil) awaitingCommand = false;
+                schedule(awaitingCommand ? 300 : 500);
             }
         });
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
