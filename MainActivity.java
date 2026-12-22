@@ -2,6 +2,7 @@ package com.example.ultron;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
@@ -10,6 +11,7 @@ import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -33,6 +35,7 @@ public class MainActivity extends Activity {
     private boolean clapMode = false;
     private boolean active = false;
     private boolean speaking = false;
+    private boolean awaitingCommand = false;
     private volatile int clapSession = 0;
     private Thread clapThread;
 
@@ -51,6 +54,7 @@ public class MainActivity extends Activity {
         modeButton.setText("ताली वाला चालू करें");
         modeButton.setOnClickListener(v -> {
             clapMode = !clapMode;
+            awaitingCommand = false;
             modeButton.setText(clapMode ? "हे अल्ट्रॉन वाला चालू करें" : "ताली वाला चालू करें");
             stopListening();
             schedule(500);
@@ -91,6 +95,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         active = false;
+        awaitingCommand = false;
         speaking = false;
         if (tts != null) tts.stop();
         stopListening();
@@ -120,7 +125,7 @@ public class MainActivity extends Activity {
             return;
         }
         stopListening();
-        if (clapMode) startClap(); else startVoice();
+        if (clapMode && !awaitingCommand) startClap(); else startVoice();
     }
 
     private void stopListening() {
@@ -138,10 +143,15 @@ public class MainActivity extends Activity {
 
     private void answer() {
         if (!active) return;
+        awaitingCommand = true;
+        say("जी सर");
+    }
+
+    private void say(String words) {
         speaking = true;
         stopListening();
-        status.setText("जी सर");
-        if (tts.speak("जी सर", TextToSpeech.QUEUE_FLUSH, null, "ji") != TextToSpeech.SUCCESS) {
+        status.setText(words);
+        if (tts.speak(words, TextToSpeech.QUEUE_FLUSH, null, "ji") != TextToSpeech.SUCCESS) {
             speaking = false;
             schedule(1000);
         }
@@ -152,7 +162,7 @@ public class MainActivity extends Activity {
             status.setText("फ़ोन में आवाज़ पहचान बंद है");
             return;
         }
-        status.setText("बोलिए: हे अल्ट्रॉन");
+        status.setText(awaitingCommand ? "काम बोलिए: कैमरा, वीडियो, यूट्यूब, व्हाट्सऐप, इंस्टाग्राम, फ़ोन" : "बोलिए: हे अल्ट्रॉन");
         recognizer = SpeechRecognizer.createSpeechRecognizer(this);
         recognizer.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle params) { }
@@ -162,18 +172,24 @@ public class MainActivity extends Activity {
             @Override public void onEndOfSpeech() { }
             @Override public void onPartialResults(Bundle partial) { }
             @Override public void onEvent(int type, Bundle params) { }
-            @Override public void onError(int error) { schedule(1000); }
+            @Override public void onError(int error) {
+                awaitingCommand = false;
+                schedule(1000);
+            }
             @Override public void onResults(Bundle results) {
                 ArrayList<String> words = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (words != null) {
                     for (String word : words) {
                         String text = word.toLowerCase(Locale.ROOT);
-                        if (text.contains("अल्ट्र") || text.contains("ultron") || text.contains("ultra")) {
+                        boolean called = text.contains("अल्ट्र") || text.contains("ultron") || text.contains("ultra");
+                        if ((awaitingCommand || called) && runCommand(text)) return;
+                        if (!awaitingCommand && called) {
                             answer();
                             return;
                         }
                     }
                 }
+                awaitingCommand = false;
                 schedule(500);
             }
         });
@@ -182,6 +198,42 @@ public class MainActivity extends Activity {
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN");
         intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
         recognizer.startListening(intent);
+    }
+
+    private static boolean has(String text, String... words) {
+        for (String w : words) if (text.contains(w)) return true;
+        return false;
+    }
+
+    private boolean runCommand(String text) {
+        Intent intent;
+        if (has(text, "वीडियो बना", "वीडियो रिकॉर्ड", "record video")) {
+            intent = new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA);
+        } else if (has(text, "कैमरा", "फोटो", "फ़ोटो", "camera", "photo")) {
+            intent = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+        } else if (has(text, "यूट्यूब", "youtube")) {
+            intent = app("com.google.android.youtube");
+        } else if (has(text, "व्हाट्स", "वाट्स", "वॉट्स", "whatsapp")) {
+            intent = app("com.whatsapp");
+        } else if (has(text, "इंस्टा", "insta")) {
+            intent = app("com.instagram.android");
+        } else if (has(text, "फोन", "फ़ोन", "कॉल", "call", "phone")) {
+            intent = new Intent(Intent.ACTION_DIAL);
+        } else {
+            return false;
+        }
+        awaitingCommand = false;
+        try {
+            if (intent == null) throw new ActivityNotFoundException();
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            say("ये ऐप नहीं मिला सर");
+        }
+        return true;
+    }
+
+    private Intent app(String name) {
+        return getPackageManager().getLaunchIntentForPackage(name);
     }
 
     private void startClap() {
