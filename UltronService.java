@@ -14,6 +14,11 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.telecom.TelecomManager;
+import android.provider.ContactsContract;
+import android.net.Uri;
+import android.icu.text.Transliterator;
+import android.database.Cursor;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -77,6 +82,10 @@ public class UltronService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if ("hangup".equals(action)) {
+            endCall();
+            return START_NOT_STICKY;
+        }
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("ultron", "Ultron", NotificationManager.IMPORTANCE_LOW));
         PendingIntent stop = PendingIntent.getService(this, 1,
@@ -87,6 +96,9 @@ public class UltronService extends Service {
                 .setContentText("बंद करने के लिए यहाँ दबाइए")
                 .setContentIntent(stop)
                 .setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "कॉल काटें",
+                        PendingIntent.getService(this, 2, new Intent(this, UltronService.class).setAction("hangup"),
+                                PendingIntent.FLAG_IMMUTABLE)).build())
                 .build();
         if (Build.VERSION.SDK_INT >= 30) {
             startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
@@ -186,7 +198,8 @@ public class UltronService extends Service {
                     for (String word : words) {
                         String text = word.toLowerCase(Locale.ROOT);
                         boolean called = text.contains("अल्ट्र") || text.contains("ultron") || text.contains("ultra");
-                        if ((awaitingCommand || called) && runCommand(text)) return;
+                        boolean direct = has(text, "ओपन", "open", "खोलो", "कॉल कट", "call cut");
+                        if ((awaitingCommand || called || direct) && runCommand(text)) return;
                         if (!awaitingCommand && called) {
                             answer();
                             return;
@@ -210,6 +223,35 @@ public class UltronService extends Service {
     }
 
     private boolean runCommand(String text) {
+        if (has(text, "कॉल कट", "कॉल काट", "फोन काट", "फ़ोन काट", "call cut", "end call", "कट कर")) {
+            awaitingCommand = false;
+            say(endCall() ? "कॉल काट दी" : "कॉल नहीं कट पाई");
+            return true;
+        }
+        boolean message = has(text, "मैसेज", "message", "संदेश");
+        boolean call = has(text, "कॉल", "call", "फोन लगा", "फ़ोन लगा", "फोन कर", "फ़ोन कर");
+        if ((message || call) && text.contains(" को ")) {
+            String name = text.substring(0, text.indexOf(" को ")).replace("हे ", "").replace("अल्ट्रॉन", "").trim();
+            awaitingCommand = false;
+            Contact person = find(name);
+            if (person == null) {
+                say(name + " नाम का एक नंबर पक्का नहीं मिला");
+                return true;
+            }
+            if (message) {
+                String body = text.substring(text.indexOf(" को ") + 4)
+                        .replaceFirst("^.*?(मैसेज|message|संदेश)\\s*(करो|कर दो|भेजो|भेज दो)?\\s*(कि )?", "").trim();
+                Intent sms = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(person.number)));
+                sms.putExtra("sms_body", body);
+                open(sms, person.name + " को मैसेज लिख दिया, भेजें दबाइए");
+            } else if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                open(new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(person.number))),
+                        person.name + " को कॉल लगा रहा हूँ");
+            } else {
+                say("कॉल की अनुमति दीजिए");
+            }
+            return true;
+        }
         Intent intent;
         if (has(text, "वीडियो बना", "वीडियो रिकॉर्ड", "record video")) {
             intent = new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA);
@@ -227,15 +269,73 @@ public class UltronService extends Service {
             return false;
         }
         awaitingCommand = false;
-        try {
-            if (intent == null) throw new ActivityNotFoundException();
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        } catch (ActivityNotFoundException e) {
-            say("ये ऐप नहीं मिला सर");
-        }
-        if (!speaking) schedule(2000);
+        String[] replies = {"जी अभी लीजिए", "तुरंत करता हूँ", "एक सेकंड"};
+        open(intent, replies[(int) (SystemClock.elapsedRealtime() % replies.length)]);
         return true;
+    }
+
+    // पहले जवाब बोलता है, फिर ऐप खोलता है
+    private void open(Intent intent, String reply) {
+        if (intent == null) {
+            say("ये ऐप नहीं मिला");
+            return;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        say(reply);
+        handler.postDelayed(() -> {
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException | SecurityException e) {
+                say("ये काम नहीं हो पाया");
+            }
+        }, 1200);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean endCall() {
+        if (Build.VERSION.SDK_INT < 28
+                || checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        return getSystemService(TelecomManager.class).endCall();
+    }
+
+    private static final class Contact {
+        final String name;
+        final String number;
+        Contact(String name, String number) { this.name = name; this.number = number; }
+    }
+
+    // हिंदी और अंग्रेज़ी में लिखे नाम को मिलाने के लिए
+    private static String key(String name) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            name = Transliterator.getInstance("Any-Latin; Latin-ASCII").transliterate(name);
+        }
+        return name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9\\u0900-\\u097f]", "")
+                .replace("w", "v").replace("ee", "i").replace("oo", "u").replace("a", "");
+    }
+
+    // सिर्फ़ एक ही पक्का मेल हो तभी लौटाता है, ताकि गलत आदमी को कॉल न लगे
+    private Contact find(String spoken) {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null;
+        String wanted = key(spoken);
+        if (wanted.isEmpty()) return null;
+        Contact found = null;
+        try (Cursor c = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null)) {
+            while (c != null && c.moveToNext()) {
+                if (c.getString(0) == null || c.getString(1) == null || !key(c.getString(0)).equals(wanted)) continue;
+                String number = c.getString(1).replaceAll("[^0-9+]", "");
+                if (found != null && !last10(found.number).equals(last10(number))) return null;
+                found = new Contact(c.getString(0), number);
+            }
+        }
+        return found;
+    }
+
+    private static String last10(String number) {
+        return number.substring(Math.max(0, number.length() - 10));
     }
 
     private Intent app(String name) {

@@ -41,11 +41,13 @@ public class MainActivity extends Activity {
     }
 
     private void askPermissions() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}, 1);
-        } else {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-        }
+        java.util.List<String> list = new java.util.ArrayList<>();
+        list.add(Manifest.permission.RECORD_AUDIO);
+        list.add(Manifest.permission.READ_CONTACTS);
+        list.add(Manifest.permission.CALL_PHONE);
+        list.add(Manifest.permission.ANSWER_PHONE_CALLS);
+        if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS);
+        requestPermissions(list.toArray(new String[0]), 1);
     }
 
     private void run(String action) {
