@@ -1,0 +1,51 @@
+name: Build Ultron
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Make project
+        run: |
+          mkdir -p app/src/main/java/com/example/ultron
+          cp MainActivity.java app/src/main/java/com/example/ultron/
+          cp AndroidManifest.xml app/src/main/
+          cat > settings.gradle <<'END'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          include ':app'
+          END
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.example.ultron'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.example.ultron.naya'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          END
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ultron
+          path: app/build/outputs/apk/debug/app-debug.apk
