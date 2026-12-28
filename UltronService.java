@@ -59,7 +59,13 @@ public class UltronService extends Service {
         super.onCreate();
         tts = new TextToSpeech(this, result -> {
             if (result == TextToSpeech.SUCCESS) {
-                tts.setLanguage(new Locale("hi", "IN"));
+                int lang = tts.setLanguage(new Locale("hi", "IN"));
+                if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault());
+                    show("फ़ोन में हिंदी आवाज़ डाउनलोड कीजिए");
+                }
+            } else {
+                show("फ़ोन की बोलने वाली सेवा चालू नहीं है");
             }
         });
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
@@ -67,11 +73,7 @@ public class UltronService extends Service {
             @Override public void onDone(String id) { finished(); }
             @Override public void onError(String id) { finished(); }
             private void finished() {
-                handler.post(() -> {
-                    speaking = false;
-                    if (awaitingCommand) commandUntil = SystemClock.elapsedRealtime() + 20000;
-                    schedule(awaitingCommand ? 100 : 500);
-                });
+                handler.post(UltronService.this::speechDone);
             }
         });
 
@@ -121,6 +123,7 @@ public class UltronService extends Service {
         active = false;
         stopListening();
         handler.removeCallbacks(unmuteTask);
+        handler.removeCallbacks(speechTimeout);
         mute(false);
         if (tts != null) tts.shutdown();
         super.onDestroy();
@@ -182,12 +185,27 @@ public class UltronService extends Service {
         say("जी सर");
     }
 
+    private final Runnable speechTimeout = this::speechDone;
+
+    private void speechDone() {
+        handler.removeCallbacks(speechTimeout);
+        if (!speaking) return;
+        speaking = false;
+        if (awaitingCommand) commandUntil = SystemClock.elapsedRealtime() + 20000;
+        schedule(awaitingCommand ? 100 : 500);
+    }
+
     private void say(String words) {
         speaking = true;
         stopListening();
         handler.removeCallbacks(unmuteTask);
         mute(false);
         show(words);
+        if (getSystemService(AudioManager.class).getStreamVolume(AudioManager.STREAM_MUSIC) == 0 && !muted) {
+            show("आवाज़ बंद है, मीडिया वॉल्यूम बढ़ाइए");
+        }
+        handler.removeCallbacks(speechTimeout);
+        handler.postDelayed(speechTimeout, 8000);
         if (tts.speak(words, TextToSpeech.QUEUE_FLUSH, null, "ji") != TextToSpeech.SUCCESS) {
             speaking = false;
             schedule(1000);
@@ -370,23 +388,34 @@ public class UltronService extends Service {
         final int session = ++clapSession;
         clapThread = new Thread(() -> {
             int min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.MIC, 16000,
+            AudioRecord record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 4096));
             try {
                 record.startRecording();
                 short[] data = new short[512];
-                int last = 32767;
+                double background = -1;
                 while (session == clapSession) {
                     int count = record.read(data, 0, data.length);
                     if (count <= 0) break;
                     int peak = 0;
-                    for (int i = 0; i < count; i++) peak = Math.max(peak, Math.abs((int) data[i]));
-                    // अचानक तेज़ आवाज़ = ताली
-                    if (peak > 14000 && last < 5000) {
+                    long sum = 0;
+                    for (int i = 0; i < count; i++) {
+                        int v = Math.abs((int) data[i]);
+                        peak = Math.max(peak, v);
+                        sum += v;
+                    }
+                    double average = (double) sum / count;
+                    // पहला टुकड़ा सिर्फ़ आसपास का शोर नापने के लिए
+                    if (background < 0) {
+                        background = Math.min(average, 1000);
+                        continue;
+                    }
+                    // ताली = आसपास के शोर से बहुत तेज़, और एकदम छोटी चोट जैसी आवाज़
+                    if (peak > 7000 && peak > background * 8 && peak > average * 4) {
                         handler.post(() -> { if (session == clapSession) answer(); });
                         break;
                     }
-                    last = peak;
+                    background = background * 0.9 + average * 0.1;
                 }
             } catch (IllegalStateException e) {
                 handler.post(() -> show("माइक चालू नहीं हुआ"));
